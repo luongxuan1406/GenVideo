@@ -1,0 +1,27 @@
+# Local secrets & API keys (NEVER commit)
+.local_settings.json
+.env
+.env.*
+
+# Python cache & venv
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# Node / Remotion build & dependencies
+remotion/node_modules/
+remotion/build/
+remotion/out/
+node_modules/
+
+# Generated outputs & temporary media
+output/
+remotion/public/audio/
+remotion/public/assets/vieneu_ref.*
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+*.log
