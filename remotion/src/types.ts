@@ -262,8 +262,11 @@ export interface ExtraCharacterItem {
   speechBubble?: string;
 }
 
+export type ShotKind = "character_action" | "visual_explainer";
+
 export interface ShotItem {
   id: string;
+  shotKind?: ShotKind;
   title: string;
   narration: string;
   durationInFrames: number;
@@ -327,5 +330,6 @@ export type ProjectData = {
   bgmMood?: BgmMood;
   bgmVolume?: number;
   enableSfx?: boolean;
+  styleBible?: string;
   shots: ShotItem[];
 };

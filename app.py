@@ -12,6 +12,7 @@ from pipeline import (
     CHARACTERS,
     CHARACTERS_ASSET_DIR,
     DEFAULT_PARALLAX_BY_BG,
+    DEFAULT_STYLE_BIBLE_25D,
     EXPRESSIONS,
     FOREGROUND_PARALLAX,
     HOOK_MODE_OPTIONS,
@@ -27,6 +28,7 @@ from pipeline import (
     PUBLIC_ASSETS_DIR,
     REMOTION_DIR,
     RENDER_MODES,
+    SHOT_KINDS,
     STORY_MODES,
     SUBTITLE_STYLES,
     TIKTOK_VOICES,
@@ -43,6 +45,7 @@ from pipeline import (
     apply_storyboard_suggestion_to_shot,
     attach_storyboard_suggestions,
     auto_diversify_shots,
+    auto_match_25d_project,
     build_llm_prompt,
     build_storyboard_analysis_prompt,
     build_youtube_timestamps,
@@ -50,11 +53,13 @@ from pipeline import (
     create_highlight_shorts_project,
     discard_storyboard_suggestions,
     extract_json_from_text,
+    generate_all_shot_backgrounds,
     generate_all_tts,
     generate_character_asset,
     generate_project_with_gemini,
     generate_shot_background_asset,
     generate_youtube_seo_with_gemini,
+    get_effective_style_bible,
     get_next_output_filename,
     is_vieneu_available,
     list_character_pngs,
@@ -71,6 +76,7 @@ from pipeline import (
     render_shot_mp4,
     render_shots_and_concat,
     save_library_background_image,
+    save_library_character_image,
     save_local_settings,
     save_project,
     save_uploaded_character,
@@ -738,11 +744,20 @@ with tab2:
             st.caption("Chưa có ảnh nào trong `remotion/public/assets/characters/`.")
 
     with col_bg:
-        st.markdown("### 🏞️ Cảnh quan (Background) theo Kịch bản")
+        is_portrait_proj = int(project.get("height", 1080)) > int(project.get("width", 1920))
+        st.markdown(
+            f"### 🏞️ Cảnh quan (Background) theo Kịch bản — `{'9:16 Dọc' if is_portrait_proj else '16:9 Ngang'}`"
+        )
         bg_style = st.text_area(
-            "Phong cách cảnh quan chung",
-            value="2D flat vector cartoon background illustration, clean crisp art, vibrant colors, no people, no characters, no text",
+            "Style Bible 2.5D (Phong cách chung khóa đồng bộ cho toàn bộ ảnh nền)",
+            value=get_effective_style_bible(project),
             height=90,
+            key=f"tab2_style_bible_{pv}",
+        )
+        skip_bg_existing = st.checkbox(
+            "Bỏ qua Shot đã có ảnh nền (chỉ tạo shot còn thiếu)",
+            value=True,
+            key="tab2_skip_existing_bg",
         )
 
         shots = project.get("shots", [])
@@ -758,17 +773,20 @@ with tab2:
             with b_bg1:
                 if st.button("🖼️ Tạo cảnh Shot này", use_container_width=True):
                     if img_provider == "gemini" and not st.session_state.gemini_key.strip():
-                        st.error("Vui lòng nhập Gemini API Key ở Sidebar hoặc chọn Pollinations.ai.")
+                        st.error("Vui lòng nhập Gemini API Key ở tab ⚙️ Cài đặt hoặc chọn Pollinations.ai.")
                     else:
+                        project["styleBible"] = bg_style.strip() or DEFAULT_STYLE_BIBLE_25D
+                        save_local_settings({"style_bible": project["styleBible"]})
                         with st.spinner(f"Đang tạo cảnh cho {shots[sel_bg_idx]['id']}..."):
                             try:
                                 rel_bg = generate_shot_background_asset(
                                     project=project,
                                     shot_index=sel_bg_idx,
-                                    style_prompt=bg_style,
+                                    style_prompt=project["styleBible"],
                                     provider=img_provider,
                                     api_key=st.session_state.gemini_key,
                                     model=img_model.strip() or "gemini-2.5-flash-image",
+                                    skip_existing=False,
                                 )
                                 st.success(f"Đã tạo cảnh: {rel_bg}")
                                 st.rerun()
@@ -777,24 +795,31 @@ with tab2:
             with b_bg2:
                 if st.button("⚡ Tạo cảnh TẤT CẢ Shot", type="primary", use_container_width=True):
                     if img_provider == "gemini" and not st.session_state.gemini_key.strip():
-                        st.error("Vui lòng nhập Gemini API Key ở Sidebar hoặc chọn Pollinations.ai.")
+                        st.error("Vui lòng nhập Gemini API Key ở tab ⚙️ Cài đặt hoặc chọn Pollinations.ai.")
                     else:
+                        project["styleBible"] = bg_style.strip() or DEFAULT_STYLE_BIBLE_25D
+                        save_local_settings({"style_bible": project["styleBible"]})
+                        status_bg = st.empty()
                         progress = st.progress(0)
+
+                        def _on_bg_prog(done: int, total: int, msg: str) -> None:
+                            status_bg.info(msg)
+                            progress.progress(done / max(1, total))
+
                         try:
-                            for idx_s in range(len(shots)):
-                                generate_shot_background_asset(
-                                    project=project,
-                                    shot_index=idx_s,
-                                    style_prompt=bg_style,
-                                    provider=img_provider,
-                                    api_key=st.session_state.gemini_key,
-                                    model=img_model.strip() or "gemini-2.5-flash-image",
-                                )
-                                progress.progress((idx_s + 1) / len(shots))
-                            st.success("Đã tạo cảnh quan AI cho toàn bộ Shot!")
+                            generate_all_shot_backgrounds(
+                                project=project,
+                                style_prompt=project["styleBible"],
+                                provider=img_provider,
+                                api_key=st.session_state.gemini_key,
+                                model=img_model.strip() or "gemini-2.5-flash-image",
+                                skip_existing=skip_bg_existing,
+                                progress_cb=_on_bg_prog,
+                            )
+                            st.success("Đã tạo cảnh quan AI khớp thoại cho toàn bộ Shot!")
                             st.rerun()
                         except Exception as e:
-                            st.error(f"Lỗi ở shot {idx_s + 1}: {e}")
+                            st.error(f"Lỗi tạo cảnh hàng loạt: {e}")
             with b_bg3:
                 if st.button("↩️ Dùng Cảnh SVG mặc định", use_container_width=True):
                     for s in shots:
@@ -958,7 +983,7 @@ with tab4:
             else:
                 if int(project.get("height", 1080)) > int(project.get("width", 1920)):
                     project["width"], project["height"] = 1920, 1080
-            cur_render_mode = project.get("renderMode") or "3d"
+            cur_render_mode = project.get("renderMode") or "2.5d"
             project["renderMode"] = st.selectbox(
                 "Engine Render",
                 RENDER_MODES,
@@ -1033,6 +1058,79 @@ with tab4:
     if not shots:
         st.info("Chưa có shot nào.")
     else:
+        with st.container(border=True):
+            st.markdown("#### 🎯 Đồng bộ 2.5D Khớp Thoại (1-Click)")
+            sb_style_val = st.text_input(
+                "Style Bible 2.5D (Phong cách chung gắn vào mọi prompt cảnh quan để đồng bộ nét vẽ)",
+                value=get_effective_style_bible(project),
+                key=f"tab4_style_bible_{pv}",
+            )
+            am_c1, am_c2, am_c3 = st.columns([1.45, 1.45, 0.9])
+            with am_c3:
+                am_skip_bg = st.checkbox(
+                    "Bỏ qua nền đã tạo",
+                    value=True,
+                    key="tab4_skip_bg",
+                )
+            with am_c1:
+                has_gkey = bool((st.session_state.get("gemini_key") or "").strip())
+                am_label = (
+                    "✨ 1-Click: Khớp Nhân vật + Cảnh + Overlay 2.5D (Gemini)"
+                    if has_gkey
+                    else "⚡ 1-Click: Khớp Nhân vật + Cảnh + Overlay 2.5D (Offline)"
+                )
+                if st.button(am_label, type="primary", use_container_width=True, key="btn_auto_match_25d"):
+                    with st.spinner("Đang phân tích từng câu thoại & đồng bộ toàn bộ cảnh, nhân vật, overlay, SVG 2.5D..."):
+                        sb_model = (
+                            st.session_state.gemini_models[0]
+                            if st.session_state.get("gemini_models")
+                            else "gemini-2.5-flash-lite"
+                        )
+                        updated_proj, src_used = auto_match_25d_project(
+                            project=project,
+                            api_key=st.session_state.get("gemini_key", ""),
+                            language="Vietnamese",
+                            model=sb_model,
+                            use_gemini=has_gkey,
+                            style_bible=sb_style_val,
+                        )
+                        st.session_state.project = updated_proj
+                        st.session_state.project_version += 1
+                        st.success(f"Đã đồng bộ 2.5D khớp thoại cho {len(updated_proj.get('shots', []))} shot (nguồn: `{src_used}`)!")
+                        st.rerun()
+            with am_c2:
+                pref_img_prov = (st.session_state.get("local_settings") or {}).get("image_provider", "pollinations")
+                if pref_img_prov == "gemini" and not (st.session_state.get("gemini_key") or "").strip():
+                    pref_img_prov = "pollinations"
+                if st.button(
+                    f"🖼️ 1-Click: Tạo Ảnh Nền AI mọi Shot ({pref_img_prov})",
+                    use_container_width=True,
+                    key="btn_auto_gen_all_bg_25d",
+                ):
+                    project["styleBible"] = sb_style_val.strip() or DEFAULT_STYLE_BIBLE_25D
+                    save_local_settings({"style_bible": project["styleBible"]})
+                    st_msg = st.empty()
+                    st_bar = st.progress(0)
+
+                    def _cb_tab4_bg(done: int, total: int, msg: str) -> None:
+                        st_msg.info(msg)
+                        st_bar.progress(done / max(1, total))
+
+                    try:
+                        cnt_bg = generate_all_shot_backgrounds(
+                            project=project,
+                            style_prompt=project["styleBible"],
+                            provider=pref_img_prov,
+                            api_key=st.session_state.get("gemini_key", ""),
+                            skip_existing=am_skip_bg,
+                            progress_cb=_cb_tab4_bg,
+                        )
+                        st.session_state.project_version += 1
+                        st.success(f"Đã tạo xong {cnt_bg} ảnh nền AI đúng tỷ lệ khung hình!")
+                        st.rerun()
+                    except Exception as e:
+                        st.error(f"Lỗi tạo ảnh nền hàng loạt: {e}")
+
         pending_count = sum(1 for s in shots if isinstance(s.get("storyboardSuggestion"), dict))
         with st.expander(
             f"🎬 Shot Storyboard Analyzer (Phân tích kịch bản & gợi ý hình ảnh)"
@@ -1210,7 +1308,18 @@ with tab4:
                             st.rerun()
 
             st.markdown(f"#### 🔒 Thiết lập Render đang khóa (`{shot['id']}`)")
-            shot["title"] = st.text_input("Tiêu đề shot", value=shot.get("title", ""), key=f"t_{pv}_{idx}")
+            tk1, tk2 = st.columns([2, 1.1])
+            with tk1:
+                shot["title"] = st.text_input("Tiêu đề shot", value=shot.get("title", ""), key=f"t_{pv}_{idx}")
+            with tk2:
+                cur_sk = shot.get("shotKind") if shot.get("shotKind") in SHOT_KINDS else "character_action"
+                shot["shotKind"] = st.selectbox(
+                    "Bố cục 2.5D (Shot Kind)",
+                    SHOT_KINDS,
+                    index=SHOT_KINDS.index(cur_sk),
+                    format_func=lambda k: "🎭 Nhân vật chính giữa" if k == "character_action" else "📊 Đồ họa + MC góc trái",
+                    key=f"sk_{pv}_{idx}",
+                )
             shot["narration"] = st.text_area(
                 "Lời thoại", value=shot.get("narration", ""), key=f"n_{pv}_{idx}", height=90
             )
@@ -1911,7 +2020,7 @@ with tab6:
             )
             if up_chars:
                 for uf in up_chars:
-                    save_uploaded_character(uf.name, uf.getvalue())
+                    save_library_character_image(uf.name, uf.getvalue())
                 st.success(f"Đã thêm {len(up_chars)} ảnh nhân vật!")
 
         act_c1, act_c2 = st.columns(2)

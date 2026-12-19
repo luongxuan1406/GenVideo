@@ -1279,84 +1279,111 @@ const ShotScene: React.FC<{
               panX={framingCfg.panX}
             />
 
-            {/* Primary Character */}
-            <div
-              style={{
-                position: "absolute",
-                left: hasSecondChar
-                  ? framing === "over_shoulder"
-                    ? isPortrait
-                      ? "24%"
-                      : "26%"
-                    : totalChars >= 3
-                    ? isPortrait
-                      ? "26%"
-                      : "32%"
-                    : isPortrait
-                    ? "28%"
-                    : "30%"
+            {/* Primary Character (shifts into 2.5D corner presenter when visual_explainer / full-card infographic is active) */}
+            {(() => {
+              const hasFullCardOverlay = Boolean(
+                shot.overlayType &&
+                  [
+                    "grid_counter",
+                    "logic_flow",
+                    "comparison_split",
+                    "newspaper",
+                    "timeline_bar",
+                    "stat_vs_bar",
+                    "quiz_card",
+                    "checklist_reveal",
+                    "scale_zoom_card",
+                  ].includes(shot.overlayType)
+              );
+              const isCornerPresenter =
+                !hasSecondChar &&
+                shot.overlayType !== "chapter_bumper" &&
+                (hasFullCardOverlay || shot.shotKind === "visual_explainer") &&
+                hasFullCardOverlay;
+              const hasDiagramSvg = !hasSecondChar && !hasFullCardOverlay && Boolean(shot.customSvg?.trim());
+              const primaryLeft = isCornerPresenter
+                ? isPortrait
+                  ? "21%"
+                  : "15%"
+                : hasSecondChar
+                ? framing === "over_shoulder"
+                  ? isPortrait
+                    ? "24%"
+                    : "26%"
+                  : totalChars >= 3
+                  ? isPortrait
+                    ? "26%"
+                    : "32%"
                   : isPortrait
-                  ? "50%"
-                  : shot.prop !== "none" || shot.calloutText
-                  ? "40%"
-                  : "50%",
-                bottom: (isPortrait ? 310 : 165) + framingCfg.bottomOffset,
-                transform: `translateX(-50%) translate(${motion1.dx}px, ${motion1.dy}px) rotate(${motion1.tilt}deg) scale(${charEntryScale})`,
-                filter: getCharacterLightingFilter(lightingMood),
-              }}
-            >
-              <CharacterEmotionAccents expression={shot.expression} isPortrait={isPortrait} />
-              <SpeechBubble
-                text={shot.speechBubble1}
-                align="left"
-                delayFrames={6}
-                isPortrait={isPortrait}
-                charScale={
-                  (totalChars >= 3
-                    ? isPortrait
-                      ? 0.76
-                      : 0.9
-                    : hasSecondChar
-                    ? isPortrait
-                      ? 0.82
-                      : 0.98
-                    : isPortrait
-                    ? 0.95
-                    : 1.12) * framingCfg.charScaleMult
-                }
-              />
-              <FloatingPopup
-                text={shot.floatingPopup}
-                isPortrait={isPortrait}
-                charScale={
-                  (totalChars >= 3
-                    ? isPortrait
-                      ? 0.76
-                      : 0.9
-                    : hasSecondChar
-                    ? isPortrait
-                      ? 0.82
-                      : 0.98
-                    : isPortrait
-                    ? 0.95
-                    : 1.12) * framingCfg.charScaleMult
-                }
-              />
-              <DirectionalGroundShadow mood={lightingMood} />
-              {renderChar(
-                shot.pose,
-                totalChars >= 3
-                  ? isPortrait
-                    ? 0.76
-                    : 0.9
-                  : hasSecondChar
-                  ? isPortrait
-                    ? 0.82
-                    : 0.98
-                  : undefined,
-                motion1.isSpeaking || (interaction === "none" && Boolean(shot.narration?.trim()))
-              )}
-            </div>
+                  ? "28%"
+                  : "30%"
+                : hasDiagramSvg
+                ? isPortrait
+                  ? "34%"
+                  : "34%"
+                : isPortrait
+                ? "50%"
+                : shot.prop !== "none" || shot.calloutText
+                ? "40%"
+                : "50%";
+              const primaryBottom = isCornerPresenter
+                ? isPortrait
+                  ? 220
+                  : 90
+                : (isPortrait ? 310 : 165) + framingCfg.bottomOffset;
+              const primaryScaleOverride = isCornerPresenter
+                ? isPortrait
+                  ? 0.64
+                  : 0.76
+                : totalChars >= 3
+                ? isPortrait
+                  ? 0.76
+                  : 0.9
+                : hasSecondChar
+                ? isPortrait
+                  ? 0.82
+                  : 0.98
+                : undefined;
+              const effectivePose: PoseType =
+                isCornerPresenter && shot.pose === "idle" ? "point" : shot.pose;
+
+              return (
+                <div
+                  style={{
+                    position: "absolute",
+                    left: primaryLeft,
+                    bottom: primaryBottom,
+                    zIndex: isCornerPresenter ? 31 : undefined,
+                    transform: `translateX(-50%) translate(${motion1.dx}px, ${motion1.dy}px) rotate(${motion1.tilt}deg) scale(${charEntryScale})`,
+                    filter: getCharacterLightingFilter(lightingMood),
+                  }}
+                >
+                  {!isCornerPresenter && (
+                    <>
+                      <CharacterEmotionAccents expression={shot.expression} isPortrait={isPortrait} />
+                      <SpeechBubble
+                        text={shot.speechBubble1}
+                        align="left"
+                        delayFrames={6}
+                        isPortrait={isPortrait}
+                        charScale={(primaryScaleOverride ?? (isPortrait ? 0.95 : 1.12)) * framingCfg.charScaleMult}
+                      />
+                      <FloatingPopup
+                        text={shot.floatingPopup}
+                        isPortrait={isPortrait}
+                        charScale={(primaryScaleOverride ?? (isPortrait ? 0.95 : 1.12)) * framingCfg.charScaleMult}
+                      />
+                    </>
+                  )}
+                  <DirectionalGroundShadow mood={lightingMood} />
+                  {renderChar(
+                    effectivePose,
+                    primaryScaleOverride,
+                    motion1.isSpeaking || (interaction === "none" && Boolean(shot.narration?.trim()))
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Second Character */}
             {hasSecondChar && (

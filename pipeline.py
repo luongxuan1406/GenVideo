@@ -31,6 +31,15 @@ BACKGROUNDS_ASSET_DIR = PUBLIC_ASSETS_DIR / "backgrounds"
 OUTPUT_DIR = BASE_DIR / "output"
 
 
+DEFAULT_STYLE_BIBLE_25D = (
+    "2.5D cel-shaded flat cartoon explainer illustration, bold #111827 dark ink outlines, "
+    "layered foreground-midground-background diorama depth, vibrant cohesive palette, "
+    "crisp storybook rim lighting, single coherent scene, no people, no characters, no text, no watermark"
+)
+
+SHOT_KINDS = ["character_action", "visual_explainer"]
+
+
 def load_local_settings() -> Dict[str, Any]:
     """Load local API keys and library settings from .local_settings.json (never stored in project.json)."""
     defaults: Dict[str, Any] = {
@@ -42,6 +51,7 @@ def load_local_settings() -> Dict[str, Any]:
         "custom_image_dir": "",
         "vieneu_ref_audio": "",
         "ui_theme": "dark",
+        "style_bible": DEFAULT_STYLE_BIBLE_25D,
     }
     if not LOCAL_SETTINGS_PATH.exists():
         return defaults
@@ -85,6 +95,30 @@ def list_library_backgrounds(custom_dir: str = "") -> List[Path]:
                 seen.add(str(p.resolve()))
                 results.append(p)
     return results
+
+
+def get_effective_style_bible(project: Optional[Dict[str, Any]] = None) -> str:
+    """Return project-level Style Bible, falling back to local settings or DEFAULT_STYLE_BIBLE_25D."""
+    if isinstance(project, dict):
+        proj_sb = str(project.get("styleBible") or "").strip()
+        if proj_sb:
+            return proj_sb
+    saved_sb = str(load_local_settings().get("style_bible") or "").strip()
+    return saved_sb or DEFAULT_STYLE_BIBLE_25D
+
+
+def save_library_character_image(
+    filename: str, content: bytes, remove_bg: bool = False
+) -> Path:
+    """Save an uploaded character PNG/WEBP into remotion/public/assets/characters/."""
+    CHARACTERS_ASSET_DIR.mkdir(parents=True, exist_ok=True)
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(filename).stem).strip("_") or "character"
+    target = CHARACTERS_ASSET_DIR / f"{stem}.png"
+    img = Image.open(BytesIO(content))
+    if remove_bg:
+        img = remove_white_background(img)
+    img.save(target, format="PNG")
+    return target
 
 
 def save_library_background_image(filename: str, content: bytes) -> Path:
@@ -431,10 +465,23 @@ KEYWORD_CHARACTER_HINTS: List[Tuple[Tuple[str, ...], str]] = [
 ]
 
 
+def _kw_matches(kw: str, text: str) -> bool:
+    if not kw:
+        return False
+    # CJK keywords don't use whitespace word boundaries
+    if any("\u3040" <= ch <= "\u9fff" for ch in kw):
+        return kw in text
+    return bool(re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", text))
+
+
+def _has_any_kw(text: str, kws: Tuple[str, ...]) -> bool:
+    return any(_kw_matches(kw, text) for kw in kws)
+
+
 def pick_best_character_for_shot(shot: Dict[str, Any], idx: int = 0) -> str:
     text = f"{shot.get('title', '')} {shot.get('narration', '')}".lower()
     for keywords, char_name in KEYWORD_CHARACTER_HINTS:
-        if any(kw in text for kw in keywords):
+        if _has_any_kw(text, keywords):
             return char_name
     bg = shot.get("background", "dark_studio")
     pool = SCENE_CHARACTER_MAP.get(bg, CHARACTERS)
@@ -974,21 +1021,110 @@ def _infer_overlay_for_shot(shot: Dict[str, Any], idx: int) -> Tuple[str, str, s
     narration = (shot.get("narration") or "").strip()
     text = f"{title} {narration}".lower()
 
+    # Numbered listicle item marker ("Số 1", "Sự thật thứ 2", "#3", ...)
+    list_match = re.search(r"(?:^|\b)(?:sự thật|bí mật|điều|hiện tượng|số|#)\s*(?:thứ\s*)?([1-9]|nhất|hai|ba|bốn|tư|năm)\b", text)
+    if list_match and idx > 0:
+        num_map = {"nhất": "1", "hai": "2", "ba": "3", "bốn": "4", "tư": "4", "năm": "5"}
+        raw_n = list_match.group(1)
+        n_str = num_map.get(raw_n, raw_n)
+        return "chapter_bumper", f"#{n_str} — {title[:22].upper()}" if title else f"SỰ THẬT #{n_str}", narration[:52]
+
+    if any(kw in text for kw in ("gấp ", "lần so với", "yếu hơn", "mạnh hơn", "cao hơn", "cứng gấp", " > ", " < ")) and re.search(r"\b\d+|một nghìn|bốn lần|hai lần|ba lần", text):
+        return "stat_vs_bar", title[:28] or "SO SÁNH MỨC ĐỘ", f"Chuẩn thường | {title[:20] or 'Thực tế'}"
     if any(kw in text for kw in (" vs ", "versus", "so sánh", "khác nhau", "một nửa", "hai bên", "nửa kia", "50hz", "60hz", "bên trái", "bên phải", "trong khi", "opposite", "difference")):
         return "comparison_split", title[:28] or "SO SÁNH", narration[:48]
-    if any(kw in text for kw in ("tại sao", "nguyên nhân", "dẫn đến", "kết quả", "bởi vì", "chuỗi", "quy trình", "cause", "because", "therefore", "flow")):
-        return "logic_flow", title[:28] or "CƠ CHẾ", narration[:48]
+    if any(kw in text for kw in ("trải qua", "giai đoạn", "từ năm", "thế kỷ", "lịch sử phát triển", "sau ba ngày", "72 giờ", "24 giờ", "hai mươi tư giờ", "timeline", "evolution")):
+        return "timeline_bar", title[:28] or "CHU KỲ THỜI GIAN", "KHỞI ĐẦU | BIẾN ĐỔI | TÁI TẠO | HOÀN TẤT"
+    if any(kw in text for kw in ("bạn có nhận ra", "bạn nghĩ", "đố bạn", "theo bạn", "liệu có", "có tin", "what do you think", "guess")):
+        return "quiz_card", title[:28] or "BẠN NGHĨ SAO?", f"A. Bình thường | B. {title[:24] or 'Sự thật gây sốc'}"
+    if any(kw in text for kw in ("cảnh báo", "rùng mình", "ăn mòn", "tan chảy", "nung chảy", "độc tố", "chết người", "tuyệt đối đừng", "deadly", "toxic", "acid", "axit")):
+        return "warning_stamp", (shot.get("calloutText") or title or "CẢNH BÁO")[:22], narration[:44]
+    if any(kw in text for kw in ("tại sao", "nguyên nhân", "dẫn đến", "kết quả", "bởi vì", "chuỗi", "quy trình", "nhờ lớp", "lập tức bơm", "cause", "because", "therefore", "flow")):
+        return "logic_flow", title[:28] or "CƠ CHẾ HOẠT ĐỘNG", narration[:48]
+    big_num = re.search(r"\b(\d{2,3}[.,]\d{3}|\d+\s*(?:nghìn|triệu|tỷ|km|%|x|cm|phút|giờ))\b", text)
+    if big_num:
+        badge_val = (shot.get("calloutText") or big_num.group(1)).strip()[:14].upper()
+        return "scale_zoom_card", badge_val, title[:32] or narration[:42]
     if re.search(r"\b\d+(?:[.,]\d+)?\s*(?:%|hz|giờ|tiếng|năm|tháng|ngày|triệu|tỷ|km|m|lần|phần)\b|\bmột phần (?:ba|tư|hai)\b|\b(?:chín|mười|trăm|nghìn)\s+(?:tiếng|giờ|năm|lần)\b|\b\d{4}\b", text):
-        return "grid_counter", title[:28] or "SỐ LIỆU", narration[:48]
+        return "grid_counter", (shot.get("calloutText") or "9")[:10], title[:32] or narration[:44]
     if any(kw in text for kw in ("sai lầm", "thất bại", "nguy hiểm", "teo nhỏ", "sụp đổ", "ác mộng", "chết", "mất", "fail", "wrong", "collapse", "danger")):
         return "diagram_bad", title[:28] or "VẤN ĐỀ", narration[:48]
-    if any(kw in text for kw in ("giải pháp", "thành công", "tối ưu", "phát minh", "tạo nên", "trí tuệ", "solution", "breakthrough", "success")):
-        return "diagram_ok", title[:28] or "GIẢI PHÁP", narration[:48]
+    if any(kw in text for kw in ("giải pháp", "thành công", "tối ưu", "phát minh", "tạo nên", "trí tuệ", "kiệt tác", "phép màu", "solution", "breakthrough", "success")):
+        return "diagram_ok", title[:28] or "ĐIỂM ĐẶC BIỆT", narration[:48]
     if any(kw in text for kw in ("lịch sử", "báo cáo", "phát hiện", "bí mật", "năm ", "history", "report", "secret", "newspaper")):
-        return "newspaper", title[:28] or "HỒ SƠ", narration[:48]
-    if idx == 0:
-        return "chapter_bumper", title[:28] or "KHÁM PHÁ", narration[:48]
+        return "newspaper", title[:28] or "HỒ SƠ KHOA HỌC", narration[:48]
     return "none", "", ""
+
+
+FULL_CARD_OVERLAYS = {
+    "chapter_bumper",
+    "grid_counter",
+    "logic_flow",
+    "comparison_split",
+    "newspaper",
+    "timeline_bar",
+    "stat_vs_bar",
+    "quiz_card",
+    "checklist_reveal",
+    "scale_zoom_card",
+}
+
+
+def _infer_shot_kind(shot: Dict[str, Any], overlay_type: str, idx: int) -> str:
+    """Classify shot as 'visual_explainer' (graphic/stat/mechanism focus) vs 'character_action' (actor/emotion focus)."""
+    if idx == 0:
+        return "character_action"
+    if overlay_type in FULL_CARD_OVERLAYS:
+        return "visual_explainer"
+    text = f"{shot.get('title', '')} {shot.get('narration', '')}".lower()
+    if any(kw in text for kw in ("cơ chế", "tỷ lệ", "phần trăm", "cấu trúc", "hệ thống", "bản đồ", "so sánh", "diagram", "percent", "structure")):
+        return "visual_explainer"
+    return "character_action"
+
+
+def _build_contextual_custom_svg(shot: Dict[str, Any], is_portrait: bool = True) -> str:
+    """Build a lightweight 2.5D floating visual diagram SVG in the upper stage when no full-card overlay is active."""
+    ov = shot.get("overlayType") or "none"
+    if ov in FULL_CARD_OVERLAYS or (shot.get("hookStyle") and shot.get("hookStyle") != "none"):
+        return ""
+    title = re.sub(r"[<>\"'&]", "", (shot.get("title") or "").strip())[:24]
+    callout = re.sub(r"[<>\"'&]", "", (shot.get("calloutText") or "").strip())[:14]
+    text = f"{title} {shot.get('narration', '')}".lower()
+    vw, vh = (1080, 1920) if is_portrait else (1920, 1080)
+    cx = vw // 2
+    cy = 340 if is_portrait else 230
+
+    if any(kw in text for kw in ("phát sáng", "ánh sáng", "photon", "glow", "light", "hào quang")):
+        return (
+            f'<svg viewBox="0 0 {vw} {vh}" xmlns="http://www.w3.org/2000/svg">'
+            f'<g transform="translate({cx},{cy})">'
+            f'<circle r="118" fill="#fef08a" fill-opacity="0.22" stroke="#facc15" stroke-width="5" stroke-dasharray="14 10"/>'
+            f'<circle r="74" fill="#fef9c3" fill-opacity="0.38" stroke="#111827" stroke-width="6"/>'
+            f'<text y="12" text-anchor="middle" font-size="38" font-weight="900" fill="#111827" font-family="Segoe UI, sans-serif">{callout or "PHOTON"}</text>'
+            f'</g></svg>'
+        )
+    if any(kw in text for kw in ("mạch máu", "trái đất", "quấn quanh", "vòng", "km", "orbit", "earth")):
+        return (
+            f'<svg viewBox="0 0 {vw} {vh}" xmlns="http://www.w3.org/2000/svg">'
+            f'<g transform="translate({cx},{cy})">'
+            f'<circle r="78" fill="#38bdf8" stroke="#111827" stroke-width="7"/>'
+            f'<ellipse rx="148" ry="44" fill="none" stroke="#ef4444" stroke-width="8" stroke-dasharray="18 10" transform="rotate(-14)"/>'
+            f'<rect x="-110" y="96" width="220" height="54" rx="14" fill="#fffaf0" stroke="#111827" stroke-width="5"/>'
+            f'<text y="133" text-anchor="middle" font-size="30" font-weight="900" fill="#dc2626" font-family="Segoe UI, sans-serif">{callout or "2.5 VÒNG"}</text>'
+            f'</g></svg>'
+        )
+    if any(kw in text for kw in ("não", "tế bào", "glymphatic", "da chết", "vi khuẩn", "dna", "cell", "brain")):
+        return (
+            f'<svg viewBox="0 0 {vw} {vh}" xmlns="http://www.w3.org/2000/svg">'
+            f'<g transform="translate({cx},{cy})">'
+            f'<rect x="-165" y="-70" width="330" height="140" rx="24" fill="#fffaf0" fill-opacity="0.92" stroke="#111827" stroke-width="6"/>'
+            f'<circle cx="-92" cy="0" r="38" fill="#f472b6" stroke="#111827" stroke-width="5"/>'
+            f'<circle cx="-82" cy="-8" r="10" fill="#fbcfe8"/>'
+            f'<text x="36" y="-6" text-anchor="middle" font-size="32" font-weight="900" fill="#111827" font-family="Segoe UI, sans-serif">{callout or title or "SINH HỌC"}</text>'
+            f'<text x="36" y="30" text-anchor="middle" font-size="22" font-weight="700" fill="#475569" font-family="Segoe UI, sans-serif">{title[:18]}</text>'
+            f'</g></svg>'
+        )
+    return ""
 
 
 def _sanitize_storyboard_dict(raw: Any) -> Dict[str, Any]:
@@ -1133,7 +1269,13 @@ def auto_diversify_shots(project: Dict[str, Any]) -> Dict[str, Any]:
 
 KEYWORD_BACKGROUND_HINTS: List[Tuple[Tuple[str, ...], str, str, str]] = [
     # (keywords, background, lightingMood, atmosphere)
-    (("fishing", "angler", "fishing rod", "fish", "bait", "hook", "lake", "pier", "câu cá", "cần câu", "con cá", "cá", "phao", "mồi", "hồ câu", "ao cá", "釣り", "魚"), "fishing_lake", "misty_dawn", "sparkles"),
+    (("mạch máu", "hồng cầu", "dạ dày", "bao tử", "niêm mạc", "axit", "tế bào", "nội tạng", "glymphatic", "dịch não", "bloodstream", "stomach", "cell", "organ", "inside body"), "human_body_inside", "dramatic_contrast", "sparkles"),
+    (("bệnh viện", "bác sĩ", "y tế", "xương", "cột sống", "đĩa đệm", "khám", "phẫu thuật", "hospital", "medical", "doctor", "bone", "spine", "x-ray"), "hospital_room", "soft_pastel", "none"),
+    (("bảo tàng", "triển lãm", "hiện vật", "kiệt tác", "di sản", "museum", "exhibit", "artifact"), "museum_hall", "warm_golden", "warm_dust"),
+    (("trung cổ", "làng cổ", "hiệp sĩ", "châu âu cổ", "medieval", "knight", "feudal"), "medieval_village", "warm_golden", "warm_dust"),
+    (("hẻm núi", "đá tự chạy", "thung lũng chết", "vách đá", "canyon", "mesa", "death valley"), "desert_canyon", "warm_golden", "warm_dust"),
+    (("bão sét", "tia sét", "sấm sét", "điện áp", "sét đánh", "lightning", "thunderstorm", "voltage"), "thunder_peaks", "dramatic_contrast", "rain"),
+    (("fishing", "angler", "fishing rod", "fish", "bait", "fishing hook", "lake", "pier", "câu cá", "cần câu", "con cá", "phao câu", "mồi câu", "hồ câu", "ao cá", "釣り", "魚"), "fishing_lake", "misty_dawn", "sparkles"),
     (("sunset pier", "evening fishing", "hoàng hôn câu", "chiều tà", "bến đò"), "fishing_pier_sunset", "warm_golden", "warm_dust"),
     (("cave", "stone age", "prehistoric", "caveman", "mammoth", "hang động", "tiền sử", "đá cổ", "洞窟", "石器"), "prehistoric_cave", "warm_golden", "embers"),
     (("forest", "jungle", "wood", "tree", "hunt", "rừng", "cây", "săn bắn", "森", "林"), "forest", "misty_dawn", "warm_dust"),
@@ -1148,7 +1290,7 @@ KEYWORD_BACKGROUND_HINTS: List[Tuple[Tuple[str, ...], str, str, str]] = [
     (("samurai", "castle", "shogun", "katana", "lâu đài", "võ sĩ", "城", "侍", "将軍"), "samurai_castle", "dramatic_contrast", "embers"),
     (("bamboo", "ninja", "stealth", "tre", "trúc", "竹", "忍者"), "bamboo_grove", "misty_dawn", "warm_dust"),
     (("edo", "village", "market", "street", "phố cổ", "làng", "chợ", "江戸", "町"), "edo_street", "warm_golden", "warm_dust"),
-    (("space", "cosmos", "galaxy", "star", "universe", "vũ trụ", "thiên hà", "sao", "宇宙", "星"), "space_cosmos", "neon_cyber", "sparkles"),
+    (("space", "cosmos", "galaxy", "star", "universe", "vũ trụ", "thiên hà", "ngôi sao", "宇宙", "星"), "space_cosmos", "neon_cyber", "sparkles"),
     (("mars", "planet", "astronaut", "hành tinh", "sao hỏa", "火星"), "mars_surface", "warm_golden", "warm_dust"),
     (("ai", "cyber", "matrix", "code", "hack", "digital", "mạng", "số hóa", "lập trình", "サイバー"), "cyber_matrix", "neon_cyber", "sparkles"),
     (("server", "data", "cloud", "database", "máy chủ", "dữ liệu", "サーバー"), "server_room", "neon_cyber", "vignette_focus"),
@@ -1171,6 +1313,11 @@ KEYWORD_BACKGROUND_HINTS: List[Tuple[Tuple[str, ...], str, str, str]] = [
 
 KEYWORD_EMOTION_HINTS: List[Tuple[Tuple[str, ...], str, str, str, str]] = [
     # (keywords, expression, pose, intensity, emotionNote)
+    (("rùng mình", "kinh hoàng", "ác mộng", "đáng sợ", "ăn mòn", "tan chảy", "terrified", "horrified", "nightmare"), "terrified", "shock", "high", "Visceral chill and horrified disbelief"),
+    (("bối rối", "khó hiểu", "lạ lùng", "nghịch lý", "ảo tưởng", "confused", "puzzled", "paradox"), "confused", "facepalm", "medium", "Baffled realization at a counter-intuitive fact"),
+    (("hào hứng", "siêu năng lực", "kỳ diệu", "phép màu", "kiệt tác", "excited", "superpower", "miracle", "amazing"), "excited", "hold_up", "high", "Energetic awe and fascination"),
+    (("sức mạnh", "cứng gấp", "chịu lực", "xe tải", "bền bỉ", "strong", "muscle", "tough", "concrete"), "smug", "flex", "high", "Proud demonstration of extraordinary strength"),
+    (("âm thầm", "lén", "vô hình", "ban đêm", "ngủ sâu", "sneak", "invisible", "silent", "stealth"), "thinking", "sneak", "medium", "Quiet, secretive motion matching hidden phenomena"),
     (("shock", "surprise", "unbelievable", "secret", "twist", "suddenly", "bất ngờ", "sốc", "bí mật", "đột nhiên", "衝撃", "驚"), "shocked", "shock", "high", "Sudden surprise or shocking revelation"),
     (("danger", "fear", "panic", "threat", "deadly", "survive", "nguy hiểm", "sợ", "chết chóc", "sinh tồn", "危険", "恐怖"), "sweat", "run", "high", "Urgent tension and survival pressure"),
     (("angry", "war", "fight", "conflict", "revolt", "furious", "tức giận", "đấu tranh", "xung đột", "chiến đấu", "怒り", "戦"), "angry", "point", "high", "Intense conflict or decisive confrontation"),
@@ -1183,6 +1330,12 @@ KEYWORD_EMOTION_HINTS: List[Tuple[Tuple[str, ...], str, str, str, str]] = [
 ]
 
 KEYWORD_PROP_HINTS: List[Tuple[Tuple[str, ...], str]] = [
+    (("não", "ý thức", "trí tuệ", "thần kinh", "glymphatic", "brain", "mind", "neuron"), "brain"),
+    (("tim", "mạch máu", "máu", "nhịp đập", "cơ thể sống", "heart", "blood", "pulse"), "heart"),
+    (("dna", "gen", "di truyền", "sinh học", "tiến hóa", "tế bào", "gene", "biology", "cell"), "dna_helix"),
+    (("vi khuẩn", "hiển vi", "bụi", "da chết", "photon", "phân tử", "microscope", "bacteria", "dust", "molecule"), "microscope"),
+    (("sét", "điện", "50hz", "60hz", "năng lượng", "tia", "lightning", "electricity", "frequency"), "lightning_bolt"),
+    (("khiên", "bảo vệ", "niêm mạc", "tái tạo", "miễn dịch", "chống lại", "shield", "protect", "immune", "armor"), "shield"),
     (("fire", "cook", "warm", "burn", "flame", "lửa", "nấu", "sưởi", "火"), "fire"),
     (("hunt", "spear", "weapon", "fight", "săn", "giáo", "vũ khí", "槍"), "spear"),
     (("time", "year", "century", "hour", "wait", "thời gian", "năm", "thế kỷ", "giờ", "時間", "年"), "clock"),
@@ -1205,6 +1358,9 @@ KEYWORD_PROP_HINTS: List[Tuple[Tuple[str, ...], str]] = [
 ]
 
 KEYWORD_ACTION_HINTS: List[Tuple[Tuple[str, ...], str]] = [
+    (("dịch chuyển", "biến mất", "tàng hình", "tức thời", "teleport", "vanish", "instant"), "teleport"),
+    (("lơ lửng", "không trọng lực", "trôi nổi", "vũ trụ", "bụi lơ lửng", "float", "zero gravity", "weightless"), "float_space"),
+    (("300kg", "300 ký", "đẩy", "tảng đá", "sức nặng", "nén", "xe tải", "heavy", "boulder", "push", "crush"), "push_heavy"),
     (("boat", "ship", "voyage", "sail", "thuyền", "tàu", "ra khơi", "船"), "sail_map"),
     (("escape", "flee", "chase", "run away", "chạy trốn", "đuổi", "逃げる"), "run_away"),
     (("climb", "mountain", "struggle up", "peak", "leo", "đỉnh núi", "登る"), "climb_up"),
@@ -1238,6 +1394,12 @@ BG_ACCENT_COLORS: Dict[str, str] = {
     "science_lab": "#0369a1",
     "tokyo_night": "#6d28d9",
     "apocalypse_city": "#7f1d1d",
+    "human_body_inside": "#be123c",
+    "hospital_room": "#0284c7",
+    "museum_hall": "#b45309",
+    "medieval_village": "#92400e",
+    "desert_canyon": "#c2410c",
+    "thunder_peaks": "#4338ca",
 }
 
 
@@ -1257,20 +1419,24 @@ def _build_env_background_prompt(
     title: str,
     background_note: str,
     visual_detail: str,
+    style_bible: str = "",
+    narration: str = "",
 ) -> str:
     bg_label = background.replace("_", " ")
     mood_label = lighting_mood.replace("_", " ")
+    style = (style_bible or DEFAULT_STYLE_BIBLE_25D).strip()
     parts = [
-        f"2D flat vector cartoon environment illustration of {bg_label}",
-        f"lighting mood: {mood_label}",
+        f"Environment setting: {bg_label} ({mood_label} lighting)",
     ]
+    if title or narration:
+        context_hint = f"{title}. {narration}".strip(". ")[:150]
+        parts.append(f"Visual context matching topic: {context_hint}")
     if background_note:
         parts.append(background_note)
-    elif title:
-        parts.append(f"inspired by {title}")
     if visual_detail:
         parts.append(visual_detail)
-    parts.append("clean crisp cel-shaded art, single coherent scene, no people, no characters, no text, no watermark")
+    parts.append(style)
+    parts.append("environment scenery only, strictly no people, no characters, no text, no letters, no watermark")
     return ". ".join(p.strip().rstrip(".") for p in parts if p and p.strip())
 
 
@@ -1279,6 +1445,8 @@ def analyze_shot_storyboard_deterministic(project: Dict[str, Any]) -> Dict[str, 
     overall topic, and neighboring shots to produce renderable visual suggestions."""
     shots = project.get("shots", [])
     topic = (project.get("title") or "").strip()
+    style_bible = get_effective_style_bible(project)
+    is_portrait = int(project.get("height", 1080)) > int(project.get("width", 1920))
     if not shots:
         return {}
 
@@ -1308,7 +1476,7 @@ def analyze_shot_storyboard_deterministic(project: Dict[str, Any]) -> Dict[str, 
         lighting = "neutral"
         atmosphere = "auto"
         for kws, bg_name, mood_name, atm_name in KEYWORD_BACKGROUND_HINTS:
-            if any(kw in text for kw in kws):
+            if _has_any_kw(text, kws):
                 bg_candidates.append(bg_name)
                 if lighting == "neutral":
                     lighting = mood_name
@@ -1316,7 +1484,7 @@ def analyze_shot_storyboard_deterministic(project: Dict[str, Any]) -> Dict[str, 
                     atmosphere = atm_name
         if not bg_candidates:
             for kws, bg_name, mood_name, atm_name in KEYWORD_BACKGROUND_HINTS:
-                if any(kw in full_context for kw in kws):
+                if _has_any_kw(full_context, kws):
                     bg_candidates.append(bg_name)
                     if lighting == "neutral":
                         lighting = mood_name
@@ -1348,7 +1516,7 @@ def analyze_shot_storyboard_deterministic(project: Dict[str, Any]) -> Dict[str, 
         intensity = "medium"
         emotion_note = "Engaged narrative delivery matching the story beat"
         for kws, exp_name, pose_name, int_level, note in KEYWORD_EMOTION_HINTS:
-            if any(kw in text for kw in kws):
+            if _has_any_kw(text, kws):
                 expr = exp_name
                 pose = pose_name
                 intensity = int_level
@@ -1371,17 +1539,17 @@ def analyze_shot_storyboard_deterministic(project: Dict[str, Any]) -> Dict[str, 
         # 3. Character & interaction
         specific_char = pick_best_character_for_shot(shot, idx)
         # Keep lead character consistent unless narration strongly implies another role
-        has_specific_kw = any(any(kw in text for kw in kws) for kws, _ in KEYWORD_CHARACTER_HINTS)
+        has_specific_kw = any(_has_any_kw(text, kws) for kws, _ in KEYWORD_CHARACTER_HINTS)
         chosen_char = specific_char if has_specific_kw else lead_char
 
-        dialogue_kws = ("people", "they", "group", "team", "friend", "enemy", "vs", "versus", "talk", "ask", "debate", "nhau", "đối thoại", "nhóm", "mọi người", "họ")
+        dialogue_kws = ("people", "they", "group", "team", "friend", "enemy", "vs", "versus", "talk", "ask", "debate", "cãi nhau", "đối thoại", "nhóm", "mọi người")
         second_char = "none"
         second_pose = "idle"
         second_expr = "neutral"
         chosen_interaction = "none"
         speech_b1 = ""
         speech_b2 = ""
-        if any(kw in text for kw in dialogue_kws):
+        if _has_any_kw(text, dialogue_kws):
             pool = [c for c in SCENE_CHARACTER_MAP.get(chosen_bg, CHARACTERS) if c != chosen_char]
             second_char = pool[idx % len(pool)] if pool else "modern_boy"
             second_pose = "think" if pose != "think" else "point"
@@ -1408,11 +1576,11 @@ def analyze_shot_storyboard_deterministic(project: Dict[str, Any]) -> Dict[str, 
         # 4. Action & Prop
         chosen_action = "none"
         for kws, act_name in KEYWORD_ACTION_HINTS:
-            if any(kw in text for kw in kws) and act_name != prev_action:
+            if _has_any_kw(text, kws) and act_name != prev_action:
                 chosen_action = act_name
                 break
 
-        prop_candidates = [p_name for kws, p_name in KEYWORD_PROP_HINTS if any(kw in text for kw in kws)]
+        prop_candidates = [p_name for kws, p_name in KEYWORD_PROP_HINTS if _has_any_kw(text, kws)]
         if chosen_action != "none":
             chosen_prop = "none"
         elif prop_candidates:
@@ -1498,11 +1666,27 @@ def analyze_shot_storyboard_deterministic(project: Dict[str, Any]) -> Dict[str, 
             else f"{chosen_char.replace('_', ' ')} ({expr}) in {chosen_framing.replace('_', ' ')} shot"
         )
         bg_prompt = _build_env_background_prompt(
-            chosen_bg, lighting, title, bg_note, visual_detail
+            chosen_bg,
+            lighting,
+            title,
+            bg_note,
+            visual_detail,
+            style_bible=style_bible,
+            narration=narration,
+        )
+        shot_kind = _infer_shot_kind(shot, overlay_type, idx)
+        auto_svg = (
+            shot.get("customSvg")
+            if isinstance(shot.get("customSvg"), str) and shot.get("customSvg").strip()
+            else _build_contextual_custom_svg(
+                {**shot, "overlayType": overlay_type, "hookStyle": chosen_hook, "calloutText": callout_text},
+                is_portrait=is_portrait,
+            )
         )
 
         suggestions[shot_id] = {
             "id": shot_id,
+            "shotKind": shot_kind,
             "background": chosen_bg,
             "character": chosen_char,
             "pose": pose,
@@ -1525,6 +1709,7 @@ def analyze_shot_storyboard_deterministic(project: Dict[str, Any]) -> Dict[str, 
             "overlayType": overlay_type,
             "overlayTitle": overlay_title,
             "overlaySubtitle": overlay_subtitle,
+            "customSvg": auto_svg,
             "calloutText": callout_text,
             "calloutSubtext": callout_subtext,
             "storyboard": {
@@ -1576,15 +1761,23 @@ def build_storyboard_analysis_prompt(
         )
 
     shots_block = "\n".join(script_lines)
-    return f"""You are a senior 2D animation storyboard director for Remotion explainer videos.
+    style_bible = get_effective_style_bible(project)
+    is_portrait = int(project.get("height", 1080)) > int(project.get("width", 1920))
+    svg_viewbox = "0 0 1080 1920" if is_portrait else "0 0 1920 1080"
+    return f"""You are a senior 2.5D animation storyboard director for Remotion explainer videos.
 Analyze the full script below and return concrete, story-aligned visual direction for EVERY listed shot.
 Notes language: {language} (keep enum keys & backgroundPrompt in English).
 
+Unified 2.5D Project Style Bible (MUST be embedded consistently into every backgroundPrompt):
+"{style_bible}"
+
 Overall Topic / Title: "{topic}"
+Frame Orientation: {"9:16 Vertical Shorts" if is_portrait else "16:9 Horizontal"} (SVG viewBox="{svg_viewbox}")
 Shots to analyze:
 {shots_block}
 
 Allowed enum values ONLY:
+- shotKind: {SHOT_KINDS} ("visual_explainer" when the sentence focuses on numbers, ratios, mechanisms, timelines, comparisons, or diagrams; "character_action" when the sentence focuses on human reaction, storytelling, or physical movement — alternate them smoothly!)
 - background: {BACKGROUNDS}
 - character: {CHARACTERS}
 - secondCharacter: {["none"] + CHARACTERS}
@@ -1616,6 +1809,7 @@ Return ONLY valid JSON with this schema:
   "shots": [
     {{
       "id": "SH001",
+      "shotKind": "character_action",
       "background": "dark_studio",
       "character": "samurai",
       "pose": "wave",
@@ -1660,6 +1854,8 @@ def _normalize_single_suggestion(
     out["id"] = fallback["id"]
     out["source"] = source
 
+    if raw_item.get("shotKind") in SHOT_KINDS:
+        out["shotKind"] = raw_item["shotKind"]
     if raw_item.get("background") in BACKGROUNDS:
         out["background"] = raw_item["background"]
     if raw_item.get("character") in CHARACTERS:
@@ -1884,6 +2080,7 @@ def apply_storyboard_suggestion_to_shot(
         return project
 
     for key in (
+        "shotKind",
         "background",
         "character",
         "pose",
@@ -2759,48 +2956,146 @@ def generate_character_asset(
 def generate_shot_background_asset(
     project: Dict[str, Any],
     shot_index: int,
-    style_prompt: str = "2D flat vector cartoon background illustration, clean crisp art, no people, no characters, no text",
+    style_prompt: str = "",
     provider: str = "pollinations",
     api_key: str = "",
     model: str = "gemini-2.5-flash-image",
+    skip_existing: bool = False,
 ) -> str:
     shot = project["shots"][shot_index]
     shot_id = shot.get("id") or f"SH{shot_index + 1:03d}"
+    out_path = PUBLIC_ASSETS_DIR / f"bg_{shot_id}.png"
+    rel_path = f"assets/bg_{shot_id}.png"
+    if skip_existing and out_path.exists() and out_path.stat().st_size > 1024:
+        shot["customBackgroundImage"] = rel_path
+        save_project(project)
+        return rel_path
+
+    effective_style = (style_prompt or "").strip() or get_effective_style_bible(project)
+    is_portrait = int(project.get("height", 1080)) > int(project.get("width", 1920))
+    aspect_ratio = "9:16" if is_portrait else "16:9"
+    pol_w, pol_h = (720, 1280) if is_portrait else (1280, 720)
+
     sb = shot.get("storyboard") if isinstance(shot.get("storyboard"), dict) else {}
     sb_prompt = (sb.get("backgroundPrompt") or "").strip()
+    scene_desc = f"{shot.get('title', '')}. {shot.get('narration', '')}".strip(". ")
     if sb_prompt:
         prompt = (
-            f"{sb_prompt.rstrip('.')}. Style guidance: {style_prompt}. "
-            "Single coherent environment scene only, no people, no characters, no text, no watermark."
+            f"{sb_prompt.rstrip('.')}. Story context: {scene_desc[:140]}. "
+            f"Unified art style: {effective_style}. "
+            "Single coherent environment scene only, no people, no characters, no text, no letters, no watermark."
         )
     else:
-        scene_desc = f"{shot.get('title', '')}. {shot.get('narration', '')}"
         prompt = (
-            f"{style_prompt}. Single environment-only scene for: {scene_desc}. "
-            "No people, no characters, no text, no watermark."
+            f"{effective_style}. Environment-only scene illustrating: {scene_desc}. "
+            "No people, no characters, no text, no letters, no watermark."
         )
-    out_path = PUBLIC_ASSETS_DIR / f"bg_{shot_id}.png"
     if provider == "gemini":
         generate_image_with_gemini(
             api_key=api_key,
             prompt=prompt,
             out_path=out_path,
             model=model,
-            aspect_ratio="16:9",
+            aspect_ratio=aspect_ratio,
             remove_bg=False,
         )
     else:
         generate_image_with_pollinations(
             prompt=prompt,
             out_path=out_path,
-            width=1280,
-            height=720,
+            width=pol_w,
+            height=pol_h,
             remove_bg=False,
         )
-    rel_path = f"assets/bg_{shot_id}.png"
     shot["customBackgroundImage"] = rel_path
     save_project(project)
     return rel_path
+
+
+def generate_all_shot_backgrounds(
+    project: Dict[str, Any],
+    style_prompt: str = "",
+    provider: str = "pollinations",
+    api_key: str = "",
+    model: str = "gemini-2.5-flash-image",
+    skip_existing: bool = True,
+    progress_cb: Optional[Any] = None,
+) -> int:
+    """Batch-generate narration-matched AI backgrounds for all shots using unified Style Bible."""
+    shots = project.get("shots", [])
+    generated = 0
+    total = len(shots)
+    for idx in range(total):
+        sid = shots[idx].get("id") or f"SH{idx + 1:03d}"
+        if progress_cb:
+            progress_cb(idx, total, f"Đang tạo nền AI ({idx + 1}/{total}): {sid}...")
+        generate_shot_background_asset(
+            project=project,
+            shot_index=idx,
+            style_prompt=style_prompt,
+            provider=provider,
+            api_key=api_key,
+            model=model,
+            skip_existing=skip_existing,
+        )
+        generated += 1
+        if progress_cb:
+            progress_cb(idx + 1, total, f"Đã xong nền {sid} ({idx + 1}/{total})")
+    save_project(project)
+    return generated
+
+
+def auto_match_25d_project(
+    project: Dict[str, Any],
+    api_key: str = "",
+    language: str = "Vietnamese",
+    model: str = "gemini-2.5-flash-lite",
+    use_gemini: bool = True,
+    style_bible: str = "",
+) -> Tuple[Dict[str, Any], str]:
+    """One-click 2.5D narration-to-visual synchronization:
+    1. Locks renderMode='2.5d', word_pop subtitles, and unified Style Bible.
+    2. Analyzes every shot (via Gemini if available, else upgraded 2.5D deterministic matcher).
+    3. Applies matched background, character, pose, expression, prop, action, shotKind, overlay, and customSvg."""
+    project["renderMode"] = "2.5d"
+    project["showSubtitles"] = True
+    if not project.get("subtitleStyle") or project.get("subtitleStyle") == "classic_box":
+        project["subtitleStyle"] = "word_pop"
+    effective_sb = (style_bible or "").strip() or get_effective_style_bible(project)
+    project["styleBible"] = effective_sb
+    save_local_settings({"style_bible": effective_sb})
+
+    used_source = "offline_25d"
+    if use_gemini and (api_key or "").strip():
+        try:
+            sugs = analyze_project_storyboard_with_gemini(
+                api_key=api_key.strip(),
+                project=project,
+                language=language,
+                model=model,
+            )
+            used_source = "gemini_api"
+        except Exception:
+            sugs = analyze_shot_storyboard_deterministic(project)
+            used_source = "offline_25d_fallback"
+    else:
+        sugs = analyze_shot_storyboard_deterministic(project)
+
+    attach_storyboard_suggestions(project, sugs)
+    project, _ = apply_all_storyboard_suggestions(project)
+    # Ensure SH001 keeps a strong 2.5D opening hook without colliding full-card overlay
+    shots = project.get("shots", [])
+    if shots:
+        s0 = shots[0]
+        if not s0.get("hookStyle") or s0.get("hookStyle") in ("none", "spotlight_mystery", "curiosity_whisper"):
+            s0["hookStyle"] = "crash_zoom_hook"
+            s0["cameraFraming"] = "crash_zoom"
+            s0["cameraZoom"] = 1.24
+            s0["atmosphere"] = "speed_lines"
+        if s0.get("hookStyle") != "none" and s0.get("overlayType") in FULL_CARD_OVERLAYS:
+            s0["overlayType"] = "none"
+    save_project(project)
+    return project, used_source
 
 
 def save_uploaded_character(
